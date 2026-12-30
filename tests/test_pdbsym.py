@@ -137,6 +137,33 @@ class TestPE(FixtureCase):
             self.assertFalse(looks_like_function_start(pe, make_fixture.TEXT_VA + 0x102))
 
 
+class TestPE32(FixtureCase):
+    def setUp(self):
+        self.fd, self.pe32_path = tempfile.mkstemp(suffix=".exe")
+        with os.fdopen(self.fd, "wb") as f:
+            f.write(make_fixture.build_pe32())
+
+    def tearDown(self):
+        os.unlink(self.pe32_path)
+
+    def test_imports_use_4_byte_thunks(self):
+        with PE(self.pe32_path) as pe:
+            self.assertFalse(pe.is_64)
+            imports = pe.imports()
+        self.assertEqual(imports, {
+            0x2300: "KERNEL32.dll!ExitProcess",
+            0x2310: "USER32.dll!ord#42",
+        })
+
+    def test_rva_to_offset_covers_raw_padding(self):
+        with PE(self.pe32_path) as pe:
+            # RVA 0x2390 is past VirtualSize (0x380) but inside SizeOfRawData
+            # (0x400), and section_for_rva() already reports it as .idata.
+            self.assertEqual(pe.section_for_rva(0x2390).name, ".idata")
+            self.assertEqual(pe.rva_to_offset(0x2390), 0x590)
+            self.assertIsNone(pe.rva_to_offset(0x2400))
+
+
 class TestCheckCommand(FixtureCase):
     def test_same_link_returns_zero(self):
         import pdb_check

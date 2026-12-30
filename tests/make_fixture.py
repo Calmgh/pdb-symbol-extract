@@ -125,6 +125,57 @@ def build_pe():
     return bytes(image)
 
 
+def build_pe32():
+    """Minimal PE32 (x86) with a named import and an ordinal-only import.
+
+    The import directory has two descriptors: the first uses separate INT/IAT
+    RVAs with a hint/name entry, the second sets OriginalFirstThunk=0 and
+    imports by ordinal from the IAT itself.
+    """
+    image = bytearray(0x600)
+    image[0:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x80)
+
+    image[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HH", image, 0x84, 0x014C, 1)          # i386, 1 section
+    struct.pack_into("<I", image, 0x88, 0x5F000000)
+    struct.pack_into("<H", image, 0x94, 224)                 # SizeOfOptionalHeader
+
+    opt = 0x98
+    struct.pack_into("<H", image, opt, 0x10B)                # PE32
+    struct.pack_into("<I", image, opt + 28, 0x400000)        # ImageBase
+    struct.pack_into("<I", image, opt + 92, 16)              # NumberOfRvaAndSizes
+    # Import data directory = entry #1.
+    struct.pack_into("<II", image, opt + 96 + 1 * 8, 0x2000, 3 * 20)
+
+    sec = opt + 224
+    image[sec:sec + 8] = b".idata\0\0"
+    # VirtualSize < SizeOfRawData (FileAlignment padding): raw data beyond
+    # VirtualSize is still mapped from the file by Windows.
+    struct.pack_into("<4I", image, sec + 8,
+                     0x380, 0x2000, 0x400, 0x200)
+    struct.pack_into("<I", image, sec + 36, 0x40000040)
+
+    base = 0x200
+    # Import descriptors at RVA 0x2000 (terminated by the all-zero third one).
+    struct.pack_into("<5I", image, base + 0x00, 0x2100, 0, 0, 0x2200, 0x2300)
+    struct.pack_into("<5I", image, base + 0x14, 0, 0, 0, 0x2220, 0x2310)
+
+    # 4-byte IMAGE_THUNK_DATA32 entries. 0x80000000 is the ordinal flag.
+    # First descriptor's INT is at RVA 0x2100 (base + 0x100); the second
+    # descriptor has OriginalFirstThunk=0, so its IAT doubles as the name
+    # source at RVA 0x2310 (base + 0x310).
+    struct.pack_into("<II", image, base + 0x100, 0x2240, 0)
+    struct.pack_into("<II", image, base + 0x310, 0x8000002A, 0)
+
+    # DLL names and the hint/name entry.
+    image[base + 0x200:base + 0x200 + len(b"KERNEL32.dll\0")] = b"KERNEL32.dll\0"
+    image[base + 0x220:base + 0x220 + len(b"USER32.dll\0")] = b"USER32.dll\0"
+    struct.pack_into("<H", image, base + 0x240, 0x0042)
+    image[base + 0x242:base + 0x242 + len(b"ExitProcess\0")] = b"ExitProcess\0"
+    return bytes(image)
+
+
 # ------------------------------------------------------------ MSF container
 
 def build_pdb():
