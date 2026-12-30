@@ -82,7 +82,10 @@ class PE(object):
     def rva_to_offset(self, rva):
         """Map an RVA to a file offset, or ``None`` if it is not backed by file."""
         for s in self.sections:
-            if s.va <= rva < s.va + s.vsize:
+            # SizeOfRawData is FileAlignment-rounded and can exceed VirtualSize
+            # (or VirtualSize can be 0 with old linkers). Keep this span in sync
+            # with section_for_rva()/section_index_for_rva().
+            if s.va <= rva < s.va + max(s.vsize, s.raw_size):
                 delta = rva - s.va
                 if delta >= s.raw_size:
                     return None          # zero-filled (.bss-like) tail
@@ -144,8 +147,14 @@ class PE(object):
 
     # --------------------------------------------------------------- imports
 
+    def _thunk_spec(self):
+        """Return ``(fmt, size, ordinal_flag)`` for IMAGE_THUNK_DATA entries."""
+        if self.is_64:
+            return "<Q", 8, 0x8000000000000000
+        return "<I", 4, 0x80000000
+
     def imports(self):
-        """Map IAT slot RVA -> ``"DLL!Function"`` (see docs/PITFALLS.md #17)."""
+        """Map IAT slot RVA -> ``"DLL!Function"`` (see docs/PITFALLS.md #20)."""
         mapping = {}
         imp_rva, _ = struct.unpack_from("<II", self._data_header, self.data_dirs + 8)
         if not imp_rva:
@@ -154,6 +163,7 @@ class PE(object):
         if pos is None:
             return mapping
 
+        fmt, thunk_size, ordinal_flag = self._thunk_spec()
         while True:
             self._f.seek(pos)
             ent = self._f.read(20)
@@ -171,17 +181,20 @@ class PE(object):
                 if name_src is not None and iat_rva:
                     k = 0
                     while True:
-                        self._f.seek(name_src + k * 8)
-                        v, = struct.unpack("<Q", self._f.read(8))
+                        self._f.seek(name_src + k * thunk_size)
+                        raw = self._f.read(thunk_size)
+                        if len(raw) < thunk_size:
+                            break
+                        v, = struct.unpack(fmt, raw)
                         if v == 0:
                             break
-                        if v & 0x8000000000000000:
+                        if v & ordinal_flag:
                             fn = "ord#%d" % (v & 0xFFFF)
                         else:
                             # Skip the 2-byte hint that precedes the name.
                             name_off = self.rva_to_offset(v)
                             fn = self._cstr(name_off + 2) if name_off is not None else "?"
-                        mapping[iat_rva + k * 8] = dll + "!" + fn
+                        mapping[iat_rva + k * thunk_size] = dll + "!" + fn
                         k += 1
             pos += 20
         return mapping
